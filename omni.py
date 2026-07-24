@@ -1,9 +1,9 @@
-# app.py
+# app_folium.py
 import streamlit as st
-import pandas as pd
+import folium
+from streamlit_folium import folium_static
 import requests
-from streamlit_maplibre import MapLibre, GeoJSONLayer, Popup, Marker
-from streamlit_maplibre.geometry import Point
+from folium import plugins
 import json
 
 # Set page configuration
@@ -13,7 +13,7 @@ st.set_page_config(
     layout="wide"
 )
 
-# Custom CSS for better styling
+# Custom CSS
 st.markdown("""
     <style>
     .stApp {
@@ -24,12 +24,15 @@ st.markdown("""
         height: calc(100vh - 100px);
         width: 100%;
     }
-    .search-box {
-        margin-bottom: 10px;
-    }
     .stTextInput > div > div > input {
         font-size: 16px;
         padding: 10px;
+    }
+    .search-result {
+        padding: 10px;
+        background-color: #f0f2f6;
+        border-radius: 5px;
+        margin: 10px 0;
     }
     </style>
 """, unsafe_allow_html=True)
@@ -37,35 +40,21 @@ st.markdown("""
 # Title
 st.title("🏙️ 3D Interactive Map with Building Extrusions")
 
-# Create columns for layout
-col1, col2 = st.columns([3, 1])
-
-with col1:
-    # Search bar
-    search_query = st.text_input(
-        "🔍 Search for a place",
-        placeholder="Enter city, landmark, or address...",
-        key="search_input"
-    )
-
-# Initialize session state for map center and zoom
+# Initialize session state
 if 'map_center' not in st.session_state:
-    st.session_state.map_center = [-74.0066, 40.7135]  # NYC
+    st.session_state.map_center = [40.7135, -74.0066]  # NYC [lat, lon]
 if 'map_zoom' not in st.session_state:
-    st.session_state.map_zoom = 15.5
-if 'search_results' not in st.session_state:
-    st.session_state.search_results = None
+    st.session_state.map_zoom = 15
 if 'search_location' not in st.session_state:
     st.session_state.search_location = None
 
-# Function to geocode a place name using OpenStreetMap Nominatim API
+# Search function using Nominatim
 def geocode_place(query):
     """Search for a place using Nominatim API"""
     if not query:
         return None
     
     try:
-        # Use Nominatim API (free, no API key required)
         url = "https://nominatim.openstreetmap.org/search"
         params = {
             "q": query,
@@ -74,7 +63,7 @@ def geocode_place(query):
             "addressdetails": 1
         }
         headers = {
-            "User-Agent": "StreamlitMapApp/1.0"  # Required by Nominatim
+            "User-Agent": "StreamlitMapApp/1.0"
         }
         
         response = requests.get(url, params=params, headers=headers)
@@ -91,18 +80,49 @@ def geocode_place(query):
             return {
                 'lat': lat,
                 'lon': lon,
-                'name': display_name,
-                'bbox': result.get('boundingbox', [])
+                'name': display_name
             }
         return None
     except Exception as e:
         st.error(f"Error searching for location: {str(e)}")
         return None
 
-# Function to create the map configuration
-def create_map_style():
-    """Create the map style configuration"""
-    return {
+# Create columns for layout
+col1, col2, col3 = st.columns([2, 1, 1])
+
+with col1:
+    search_query = st.text_input(
+        "🔍 Search for a place",
+        placeholder="Enter city, landmark, or address...",
+        key="search_input"
+    )
+
+# Perform search
+if search_query:
+    with st.spinner("Searching for location..."):
+        location = geocode_place(search_query)
+        if location:
+            st.session_state.search_location = location
+            st.session_state.map_center = [location['lat'], location['lon']]
+            st.session_state.map_zoom = 16
+            st.success(f"📍 Found: {location['name']}")
+        else:
+            st.warning("No location found. Please try a different search term.")
+
+# Create the map
+def create_3d_map(center, zoom, marker=None):
+    """Create a Folium map with 3D buildings"""
+    
+    # Create base map
+    m = folium.Map(
+        location=center,
+        zoom_start=zoom,
+        tiles='OpenStreetMap',
+        control_scale=True
+    )
+    
+    # Add 3D buildings layer using MapLibre plugin
+    buildings_style = {
         "version": 8,
         "sources": {
             "openfreemap": {
@@ -111,168 +131,92 @@ def create_map_style():
             }
         },
         "layers": [
-            # Background
             {
-                "id": "background",
-                "type": "background",
-                "paint": {"background-color": "#f8f9fa"}
-            },
-            # Terrain or base layer would go here if needed
-        ]
-    }
-
-# Function to add 3D buildings layer to the map
-def get_buildings_layer():
-    """Create the 3D buildings fill-extrusion layer"""
-    return {
-        "id": "3d-buildings",
-        "source": "openfreemap",
-        "source-layer": "building",
-        "type": "fill-extrusion",
-        "minzoom": 15,
-        "filter": ["!=", ["get", "hide_3d"], True],
-        "paint": {
-            "fill-extrusion-color": [
-                "interpolate",
-                ["linear"],
-                ["get", "render_height"],
-                0, "#d3d3d3",      # lightgray
-                50, "#a8c8e8",     # light blue
-                100, "#6baed6",    # medium blue
-                200, "#3182bd",    # royal blue
-                400, "#08519c"     # dark blue
-            ],
-            "fill-extrusion-height": [
-                "interpolate",
-                ["linear"],
-                ["zoom"],
-                15, 0,
-                16, ["get", "render_height"]
-            ],
-            "fill-extrusion-base": [
-                "case",
-                [">=", ["get", "zoom"], 16],
-                ["get", "render_min_height"],
-                0
-            ],
-            "fill-extrusion-opacity": 0.9
-        }
-    }
-
-# Perform search when user submits query
-if search_query:
-    with st.spinner("Searching for location..."):
-        location = geocode_place(search_query)
-        if location:
-            st.session_state.search_location = location
-            st.session_state.map_center = [location['lon'], location['lat']]
-            st.session_state.map_zoom = 16  # Zoom in closer
-            st.success(f"📍 Found: {location['name']}")
-        else:
-            st.warning("No location found. Please try a different search term.")
-
-# Create the map
-with col1:
-    # Create the map with 3D buildings
-    map_style = create_map_style()
-    
-    # Get the 3D buildings layer
-    buildings_layer = get_buildings_layer()
-    
-    # Create a marker layer for the search result if available
-    marker_layers = []
-    if st.session_state.search_location:
-        marker_layers.append(
-            {
-                "id": "search-marker",
-                "type": "symbol",
-                "source": {
-                    "type": "geojson",
-                    "data": {
-                        "type": "FeatureCollection",
-                        "features": [{
-                            "type": "Feature",
-                            "geometry": {
-                                "type": "Point",
-                                "coordinates": [
-                                    st.session_state.search_location['lon'],
-                                    st.session_state.search_location['lat']
-                                ]
-                            },
-                            "properties": {
-                                "title": "📍 Search Result",
-                                "description": st.session_state.search_location['name']
-                            }
-                        }]
-                    }
-                },
-                "layout": {
-                    "icon-image": "marker-15",
-                    "icon-allow-overlap": True,
-                    "icon-size": 1.5
-                },
+                "id": "3d-buildings",
+                "source": "openfreemap",
+                "source-layer": "building",
+                "type": "fill-extrusion",
+                "minzoom": 14,
+                "filter": ["!=", ["get", "hide_3d"], True],
                 "paint": {
-                    "icon-color": "#e74c3c"
+                    "fill-extrusion-color": [
+                        "interpolate",
+                        ["linear"],
+                        ["get", "render_height"],
+                        0, "#d3d3d3",
+                        50, "#a8c8e8",
+                        100, "#6baed6",
+                        200, "#3182bd",
+                        400, "#08519c"
+                    ],
+                    "fill-extrusion-height": [
+                        "interpolate",
+                        ["linear"],
+                        ["zoom"],
+                        14, 0,
+                        15, ["get", "render_height"]
+                    ],
+                    "fill-extrusion-base": [
+                        "case",
+                        [">=", ["get", "zoom"], 15],
+                        ["get", "render_min_height"],
+                        0
+                    ],
+                    "fill-extrusion-opacity": 0.9
                 }
             }
-        )
+        ]
+    }
+    
+    # Add Maplibre GL plugin for 3D view
+    plugins.MapLibreGL(
+        style=buildings_style,
+        position='topleft',
+        overlay=True
+    ).add_to(m)
+    
+    # Add marker if location is provided
+    if marker:
+        folium.Marker(
+            location=[marker['lat'], marker['lon']],
+            popup=folium.Popup(marker['name'], max_width=300),
+            icon=folium.Icon(color='red', icon='info-sign')
+        ).add_to(m)
+    
+    return m
 
-    # Display the map
-    map_component = MapLibre(
-        style={
-            "version": 8,
-            "sources": {
-                "openfreemap": {
-                    "type": "vector",
-                    "url": "https://tiles.openfreemap.org/planet"
-                }
-            },
-            "layers": [
-                # Base layer
-                {
-                    "id": "background",
-                    "type": "background",
-                    "paint": {"background-color": "#f8f9fa"}
-                }
-            ]
-        },
-        center=st.session_state.map_center,
-        zoom=st.session_state.map_zoom,
-        pitch=60,  # 3D perspective
-        bearing=-17.6,
-        antialias=True,
-        height=700,
-        width="100%",
-        layers=[buildings_layer] + marker_layers if marker_layers else [buildings_layer],
-        key="maplibre_map"
+# Display the map in the main area
+map_container = st.container()
+
+with map_container:
+    # Create the map
+    map_obj = create_3d_map(
+        st.session_state.map_center,
+        st.session_state.map_zoom,
+        st.session_state.search_location
     )
+    
+    # Display the map
+    folium_static(map_obj, width=1200, height=700)
 
-# Display info in sidebar
-with col2:
+# Sidebar with information
+with st.sidebar:
     st.markdown("### 📊 Map Information")
     
-    # Show current location info
     if st.session_state.search_location:
         st.markdown("**📍 Current Location:**")
         st.info(st.session_state.search_location['name'])
-        
-        # Show coordinates
-        st.markdown("**📍 Coordinates:**")
-        st.code(
-            f"Lat: {st.session_state.search_location['lat']:.6f}\n"
-            f"Lon: {st.session_state.search_location['lon']:.6f}"
-        )
+        st.markdown(f"**Lat:** {st.session_state.search_location['lat']:.6f}")
+        st.markdown(f"**Lon:** {st.session_state.search_location['lon']:.6f}")
     
-    # Map controls info
     st.markdown("### 🎮 Map Controls")
     st.markdown("""
-    - **Zoom**: Scroll or double-click
+    - **Zoom**: Scroll or use +/- buttons
     - **Pan**: Click and drag
-    - **3D View**: Use pitch and bearing controls
-    - **Search**: Enter a location in the search box above
+    - **3D View**: Use the MapLibre control (top-left)
+    - **Search**: Enter location in the search box
     """)
     
-    # Legend
     st.markdown("### 🏗️ Building Height Legend")
     st.markdown("""
     <div style="background: linear-gradient(to right, #d3d3d3, #a8c8e8, #6baed6, #3182bd, #08519c); height: 20px; border-radius: 4px; margin: 10px 0;"></div>
@@ -285,7 +229,13 @@ with col2:
     </div>
     """, unsafe_allow_html=True)
     
-    # Additional info
+    # Reset view button
+    if st.button("🔄 Reset View", use_container_width=True):
+        st.session_state.map_center = [40.7135, -74.0066]
+        st.session_state.map_zoom = 15
+        st.session_state.search_location = None
+        st.rerun()
+    
     with st.expander("ℹ️ About this map"):
         st.markdown("""
         This map displays 3D building extrusions using OpenStreetMap data.
@@ -297,23 +247,17 @@ with col2:
         - Interactive 3D viewing with pitch and rotation
         
         **Data Source:** OpenFreeMap tiles
-        **Technology:** Maplibre GL JS + Streamlit
+        **Technology:** Folium + MapLibre GL
         """)
-    
-    # Reset view button
-    if st.button("🔄 Reset View", use_container_width=True):
-        st.session_state.map_center = [-74.0066, 40.7135]
-        st.session_state.map_zoom = 15.5
-        st.session_state.search_location = None
-        st.rerun()
 
-# JavaScript to handle map interactions and search
-st.markdown("""
-<script>
-// This script handles additional map interactions if needed
-document.addEventListener('DOMContentLoaded', function() {
-    // You can add custom JavaScript here
-    console.log('Map ready!');
-});
-</script>
-""", unsafe_allow_html=True)
+# Requirements for this version
+requirements = """
+streamlit>=1.28.0
+streamlit-folium>=0.15.0
+folium>=0.14.0
+requests>=2.28.0
+branca>=0.6.0
+"""
+
+st.sidebar.markdown("### 📦 Required Packages")
+st.sidebar.code(requirements, language="python")
