@@ -1,9 +1,8 @@
-# app_folium.py
+# omni.py
 import streamlit as st
 import folium
 from streamlit_folium import folium_static
 import requests
-from folium import plugins
 import json
 
 # Set page configuration
@@ -37,7 +36,6 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-# Title
 st.title("🏙️ 3D Interactive Map with Building Extrusions")
 
 # Initialize session state
@@ -109,9 +107,8 @@ if search_query:
         else:
             st.warning("No location found. Please try a different search term.")
 
-# Create the map
 def create_3d_map(center, zoom, marker=None):
-    """Create a Folium map with 3D buildings"""
+    """Create a Folium map with 3D buildings using custom HTML"""
     
     # Create base map
     m = folium.Map(
@@ -121,60 +118,6 @@ def create_3d_map(center, zoom, marker=None):
         control_scale=True
     )
     
-    # Add 3D buildings layer using MapLibre plugin
-    buildings_style = {
-        "version": 8,
-        "sources": {
-            "openfreemap": {
-                "type": "vector",
-                "url": "https://tiles.openfreemap.org/planet"
-            }
-        },
-        "layers": [
-            {
-                "id": "3d-buildings",
-                "source": "openfreemap",
-                "source-layer": "building",
-                "type": "fill-extrusion",
-                "minzoom": 14,
-                "filter": ["!=", ["get", "hide_3d"], True],
-                "paint": {
-                    "fill-extrusion-color": [
-                        "interpolate",
-                        ["linear"],
-                        ["get", "render_height"],
-                        0, "#d3d3d3",
-                        50, "#a8c8e8",
-                        100, "#6baed6",
-                        200, "#3182bd",
-                        400, "#08519c"
-                    ],
-                    "fill-extrusion-height": [
-                        "interpolate",
-                        ["linear"],
-                        ["zoom"],
-                        14, 0,
-                        15, ["get", "render_height"]
-                    ],
-                    "fill-extrusion-base": [
-                        "case",
-                        [">=", ["get", "zoom"], 15],
-                        ["get", "render_min_height"],
-                        0
-                    ],
-                    "fill-extrusion-opacity": 0.9
-                }
-            }
-        ]
-    }
-    
-    # Add Maplibre GL plugin for 3D view
-    plugins.MapLibreGL(
-        style=buildings_style,
-        position='topleft',
-        overlay=True
-    ).add_to(m)
-    
     # Add marker if location is provided
     if marker:
         folium.Marker(
@@ -182,6 +125,118 @@ def create_3d_map(center, zoom, marker=None):
             popup=folium.Popup(marker['name'], max_width=300),
             icon=folium.Icon(color='red', icon='info-sign')
         ).add_to(m)
+    
+    # Add custom JavaScript for 3D buildings using Maplibre GL
+    map_script = """
+    <script>
+    // Wait for the map to load
+    document.addEventListener('DOMContentLoaded', function() {
+        // Find the folium map container
+        var mapElement = document.querySelector('.folium-map');
+        if (!mapElement) return;
+        
+        // Create a new map container for Maplibre
+        var mapContainer = document.createElement('div');
+        mapContainer.id = 'maplibre-map';
+        mapContainer.style.width = '100%';
+        mapContainer.style.height = '500px';
+        mapContainer.style.position = 'relative';
+        mapContainer.style.zIndex = '1000';
+        
+        // Replace the folium map with our maplibre map
+        mapElement.parentNode.replaceChild(mapContainer, mapElement);
+        
+        // Load Maplibre GL CSS
+        var link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = 'https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl.css';
+        document.head.appendChild(link);
+        
+        // Load Maplibre GL JS
+        var script = document.createElement('script');
+        script.src = 'https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl.js';
+        script.onload = function() {
+            // Initialize the map
+            var map = new maplibregl.Map({
+                container: 'maplibre-map',
+                style: 'https://tiles.openfreemap.org/styles/bright',
+                center: [""" + str(center[1]) + ", " + str(center[0]) + """],
+                zoom: """ + str(zoom) + """,
+                pitch: 45,
+                bearing: -17.6,
+                antialias: true
+            });
+            
+            // Add 3D buildings layer
+            map.on('load', function() {
+                // Find a label layer to place buildings underneath
+                var layers = map.getStyle().layers;
+                var labelLayerId;
+                for (var i = 0; i < layers.length; i++) {
+                    if (layers[i].type === 'symbol' && layers[i].layout['text-field']) {
+                        labelLayerId = layers[i].id;
+                        break;
+                    }
+                }
+                
+                // Add the building source
+                map.addSource('openfreemap', {
+                    url: 'https://tiles.openfreemap.org/planet',
+                    type: 'vector'
+                });
+                
+                // Add 3D buildings layer
+                map.addLayer({
+                    'id': '3d-buildings',
+                    'source': 'openfreemap',
+                    'source-layer': 'building',
+                    'type': 'fill-extrusion',
+                    'minzoom': 14,
+                    'filter': ['!=', ['get', 'hide_3d'], true],
+                    'paint': {
+                        'fill-extrusion-color': [
+                            'interpolate',
+                            ['linear'],
+                            ['get', 'render_height'],
+                            0, '#d3d3d3',
+                            50, '#a8c8e8',
+                            100, '#6baed6',
+                            200, '#3182bd',
+                            400, '#08519c'
+                        ],
+                        'fill-extrusion-height': [
+                            'interpolate',
+                            ['linear'],
+                            ['zoom'],
+                            14, 0,
+                            15, ['get', 'render_height']
+                        ],
+                        'fill-extrusion-base': [
+                            'case',
+                            ['>=', ['get', 'zoom'], 15],
+                            ['get', 'render_min_height'],
+                            0
+                        ],
+                        'fill-extrusion-opacity': 0.9
+                    }
+                }, labelLayerId);
+                
+                // Add marker if provided
+                """ + (f"""
+                new maplibregl.Marker({ color: '#e74c3c' })
+                    .setLngLat([{marker['lon']}, {marker['lat']}])
+                    .setPopup(new maplibregl.Popup().setHTML('<b>{marker['name']}</b>'))
+                    .addTo(map);
+                """ if marker else "") + """
+            });
+        };
+        document.head.appendChild(script);
+    });
+    </script>
+    """
+    
+    # Add the custom HTML to the map
+    m.get_root().html.add_child(folium.Element(map_script))
     
     return m
 
@@ -213,7 +268,7 @@ with st.sidebar:
     st.markdown("""
     - **Zoom**: Scroll or use +/- buttons
     - **Pan**: Click and drag
-    - **3D View**: Use the MapLibre control (top-left)
+    - **3D View**: Map automatically loads in 3D
     - **Search**: Enter location in the search box
     """)
     
@@ -247,17 +302,5 @@ with st.sidebar:
         - Interactive 3D viewing with pitch and rotation
         
         **Data Source:** OpenFreeMap tiles
-        **Technology:** Folium + MapLibre GL
+        **Technology:** Folium + Maplibre GL
         """)
-
-# Requirements for this version
-requirements = """
-streamlit>=1.28.0
-streamlit-folium>=0.15.0
-folium>=0.14.0
-requests>=2.28.0
-branca>=0.6.0
-"""
-
-st.sidebar.markdown("### 📦 Required Packages")
-st.sidebar.code(requirements, language="python")
