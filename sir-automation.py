@@ -18,6 +18,7 @@ import streamlit as st
 PLACEHOLDER = re.compile(r"\{\{(.*?)\}\}")
 ADDRESS_FIELDS = {"STREET", "BARANGAY", "CITY", "REGION", "POSTAL"}
 WHITE_FILL = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+CUSTOM_TEXT = "custom_text"
 
 
 class SourceValue(NamedTuple):
@@ -142,6 +143,10 @@ def sanitize_tab_name(name, existing_names):
 
 def mapped_value(placeholder, record, mapping, headers):
     index = mapping[placeholder]
+    # Column selections are integer indices. Strings are literal custom values.
+    if isinstance(index, str):
+        return SourceValue(index or None, "@")
+
     cell = record.get(index, SourceValue(None))
     if (
         headers.get(index) != "LOCATION/ADDRESS"
@@ -169,7 +174,9 @@ def fill_report(sheet, record, mapping, headers):
             if whole_cell:
                 source = mapped_value(whole_cell[1], record, mapping, headers)
                 result = source.value
-                if result is not None and not isinstance(result, str):
+                if result is not None and (
+                    not isinstance(result, str) or source.number_format == "@"
+                ):
                     cell.number_format = source.number_format
             elif PLACEHOLDER.search(text):
                 def replace(match):
@@ -259,14 +266,14 @@ def main():
         return
 
     st.markdown("### Data Mapping")
-    st.caption("Review the source columns and their detected types. Choose None to leave a field blank.")
+    st.caption("Choose a source column, enter custom text, or select None to leave a field blank.")
     field_label, source_label, type_label = st.columns([2, 3, 2])
     field_label.markdown("**Placeholder**")
-    source_label.markdown("**Source column**")
-    type_label.markdown("**Source data type**")
+    source_label.markdown("**Map to**")
+    type_label.markdown("**Data type**")
 
-    options = [None, *headers]
-    option_labels = {None: "🔴 None"}
+    options = [None, CUSTOM_TEXT, *headers]
+    option_labels = {None: "None", CUSTOM_TEXT: "Custom text"}
     for index, name in headers.items():
         if len(columns_by_name[name]) > 1:
             option_labels[index] = f"{name} (column {get_column_letter(index + 1)})"
@@ -280,17 +287,26 @@ def main():
         field_column, source_column, type_column = st.columns([2, 3, 2])
         field_column.markdown(f"**{{{{{placeholder}}}}}**")
         selected = source_column.selectbox(
-            f"Source column for {placeholder}",
+            f"Mapping for {placeholder}",
             options,
             index=options.index(default),
             key=f"map_{upload_key}_{placeholder}",
             format_func=option_labels.__getitem__,
             label_visibility="collapsed",
         )
-        mapping[placeholder] = selected
-        if selected is None:
+        if selected == CUSTOM_TEXT:
+            mapping[placeholder] = source_column.text_input(
+                f"Custom text for {placeholder}",
+                placeholder="Enter the text to print",
+                key=f"custom_{upload_key}_{placeholder}",
+                label_visibility="collapsed",
+            )
+            type_column.text("Plain text")
+        elif selected is None:
+            mapping[placeholder] = None
             type_column.markdown(":red[**Unmapped**]")
         else:
+            mapping[placeholder] = selected
             type_column.text(column_types[selected])
 
     area_column = columns_by_name["TRADE AREA"][0]
