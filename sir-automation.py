@@ -16,6 +16,20 @@ import streamlit as st
 
 
 PLACEHOLDER = re.compile(r"\{\{(.*?)\}\}")
+DATE_FIELD = re.compile(r"(?<![A-Z0-9])(?:DATE|TIMESTAMP)(?![A-Z0-9])", re.IGNORECASE)
+REPORT_DATE_FORMAT = "[$-409]mmmm d, yyyy"
+DATE_TEXT_FORMATS = ("%Y-%m-%d", "%m/%d/%Y", "%B %d, %Y", "%b %d, %Y")
+ENCODING_REPAIRS = {
+    "â€“": "–",
+    "â€”": "—",
+    "â€˜": "‘",
+    "â€™": "’",
+    "â€œ": "“",
+    "â€\x9d": "”",
+    "â€¦": "…",
+    "Ã©": "é",
+}
+BROKEN_TEXT = re.compile("|".join(re.escape(text) for text in ENCODING_REPAIRS))
 ADDRESS_FIELDS = {"STREET", "BARANGAY", "CITY", "REGION", "POSTAL"}
 WHITE_FILL = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
 CUSTOM_TEXT = "custom_text"
@@ -74,8 +88,12 @@ def source_table(rows):
         for index, cell in enumerate(row):
             if index not in headers or cell.value is None:
                 continue
-            if isinstance(cell.value, str) and not cell.value.strip():
-                continue
+            if isinstance(cell.value, str):
+                if not cell.value.strip():
+                    continue
+                # These sequences are UTF-8 characters misread as Windows text.
+                clean_text = BROKEN_TEXT.sub(lambda match: ENCODING_REPAIRS[match[0]], cell.value)
+                cell = SourceValue(clean_text, cell.number_format)
             record[index] = cell
             types_by_column[index].add(source_type(cell))
         if record:
@@ -129,6 +147,26 @@ def get_placeholders(sheet):
     })
 
 
+def display_date(value):
+    return f"{value:%B} {value.day}, {value.year:04d}"
+
+
+def format_report_date(cell, date_field):
+    value = cell.value
+    if isinstance(value, date):
+        value_type = source_type(cell)
+        if value_type == "Date" or (date_field and value_type == "Date and time"):
+            return SourceValue(value, REPORT_DATE_FORMAT)
+    if date_field and isinstance(value, str):
+        for pattern in DATE_TEXT_FORMATS:
+            try:
+                parsed = datetime.strptime(value.strip(), pattern)
+            except ValueError:
+                continue
+            return SourceValue(display_date(parsed), "@")
+    return cell
+
+
 def sanitize_tab_name(name, existing_names):
     clean_name = re.sub(r'[\\/*?:\[\]]', '', str(name)).strip("' ") or "Site"
     candidate = clean_name[:31].rstrip("'")
@@ -142,18 +180,20 @@ def sanitize_tab_name(name, existing_names):
 
 
 def mapped_value(placeholder, record, mapping, headers):
-    index = mapping[placeholder]
+    selection = mapping[placeholder]
+    date_field = DATE_FIELD.search(placeholder) is not None
     # Column selections are integer indices. Strings are literal custom values.
-    if isinstance(index, str):
-        return SourceValue(index or None, "@")
+    if isinstance(selection, str):
+        return format_report_date(SourceValue(selection or None, "@"), date_field)
 
-    cell = record.get(index, SourceValue(None))
+    cell = record.get(selection, SourceValue(None))
+    header = headers.get(selection, "")
     if (
-        headers.get(index) != "LOCATION/ADDRESS"
+        header != "LOCATION/ADDRESS"
         or placeholder not in ADDRESS_FIELDS
         or not isinstance(cell.value, str)
     ):
-        return cell
+        return format_report_date(cell, date_field or DATE_FIELD.search(header) is not None)
 
     # Preserve address splitting when LOCATION/ADDRESS is selected manually.
     parts = [part.strip() for part in cell.value.split(",")]
@@ -180,8 +220,10 @@ def fill_report(sheet, record, mapping, headers):
                     cell.number_format = source.number_format
             elif PLACEHOLDER.search(text):
                 def replace(match):
-                    value = mapped_value(match[1], record, mapping, headers).value
-                    return "" if value is None else str(value)
+                    source = mapped_value(match[1], record, mapping, headers)
+                    if source.number_format == REPORT_DATE_FORMAT:
+                        return display_date(source.value)
+                    return "" if source.value is None else str(source.value)
 
                 result = PLACEHOLDER.sub(replace, text)
             else:
@@ -196,7 +238,7 @@ def fill_report(sheet, record, mapping, headers):
 
             alignment = copy(cell.alignment)
             alignment.wrap_text = True
-            if "DATE" in text.upper():
+            if DATE_FIELD.search(text):
                 alignment.horizontal = "left"
             cell.alignment = alignment
 
@@ -295,9 +337,10 @@ def main():
             label_visibility="collapsed",
         )
         if selected == CUSTOM_TEXT:
+            hint = "e.g. December 11, 2026" if DATE_FIELD.search(placeholder) else "Enter the text to print"
             mapping[placeholder] = source_column.text_input(
                 f"Custom text for {placeholder}",
-                placeholder="Enter the text to print",
+                placeholder=hint,
                 key=f"custom_{upload_key}_{placeholder}",
                 label_visibility="collapsed",
             )
